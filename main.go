@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -27,6 +28,18 @@ type commitReq struct {
 }
 type commitResp struct {
 	CommitmentBase64 string `json:"commitmentBase64"`
+}
+
+type errorResp struct {
+	Error   string `json:"error"`
+	Details string `json:"details,omitempty"`
+}
+
+func sendErrorJSON(w http.ResponseWriter, statusCode int, errorMsg, details string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	resp := errorResp{Error: errorMsg, Details: details}
+	json.NewEncoder(w).Encode(resp)
 }
 
 func corsMiddleware(next http.Handler) http.Handler {
@@ -89,10 +102,18 @@ func commitHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build a blob struct for commitment calculation
-	namespace, nsErr := share.NewNamespace(0, ns)
+	// Celestia namespace format: first byte is version, remaining 28 bytes are namespace ID
+
+	namespaceVersion := ns[0] // First byte is the version
+	namespaceID := ns[1:]     // Remaining 28 bytes are the namespace ID
+
+	log.Printf("Creating namespace with version=%d, ID length=%d", namespaceVersion, len(namespaceID))
+
+	namespace, nsErr := share.NewNamespace(namespaceVersion, namespaceID)
 	if nsErr != nil {
-		log.Printf("Failed to create namespace: %v", nsErr)
-		http.Error(w, "Invalid namespace", http.StatusBadRequest)
+		log.Printf("Failed to create namespace: %v (version=%d, ID=%x)", nsErr, namespaceVersion, namespaceID)
+		details := fmt.Sprintf("Namespace version: %d, ID length: %d bytes. Expected: version 0-255, ID exactly 28 bytes", namespaceVersion, len(namespaceID))
+		sendErrorJSON(w, http.StatusBadRequest, "Invalid namespace format", details)
 		return
 	}
 	b, err := blob.NewBlob(uint8(req.ShareVersion), namespace, data, nil)
